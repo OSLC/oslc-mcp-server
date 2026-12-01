@@ -128,6 +128,125 @@ describe('runProbe', () => {
     expect(run.modeReason).not.toMatch(/permission|forbidden|denied/i);
   });
 
+  it('establishes a fixture from a factory that publishes no shape', async () => {
+    // Polarion: every factory is shapeless. A create needs only a title, so the
+    // fixture can be built — and with it the three things read-only cannot measure.
+    const shapeless = sp();
+    (shapeless.factories[0] as any).shape = undefined;
+    const run = await runProbe({
+      http: healthyHttp(), sp: shapeless, queryBase: QUERY_BASE,
+      onDeleteUnsupported: 'stop', manifestWrite: noop,
+    });
+    expect(run.mode).toBe('fixture');
+  });
+
+  it('says no factory makes the queried type, rather than that none is advertised', async () => {
+    // "no creation factory advertised" sent a reader to look for a missing
+    // factory on a provider that advertised one; what was missing was a match.
+    const run = await runProbe({
+      http: ruledHttp([[isQuery, { status: 200, data: membersBody([R(1), R(2)]) }]]),
+      sp: sp(), queryBase: QUERY_BASE,
+      resourceType: 'http://open-services.net/ns/qm#TestCase',
+      onDeleteUnsupported: 'stop', manifestWrite: noop,
+    });
+    expect(run.mode).toBe('read-only');
+    expect(run.modeReason).toBe('no creation factory makes http://open-services.net/ns/qm#TestCase');
+  });
+
+  it('records a case whose request fails as an error, and still runs the rest', async () => {
+    // One slow request used to abandon every case for the capability.
+    const http = healthyHttp();
+    const healthy = http.request;
+    http.request = jest.fn(async (config: any) => {
+      if (`${config.url} ${config.data ?? ''}`.includes('oslc.orderBy')) {
+        throw new Error('timeout of 30000ms exceeded');
+      }
+      return healthy(config);
+    }) as any;
+    const run = await runProbe({
+      http, sp: sp(), queryBase: QUERY_BASE, onDeleteUnsupported: 'stop', manifestWrite: noop,
+    });
+    const orderBy = run.cases.find((c) => c.name === 'order-by');
+    expect(orderBy?.verdict).toBe('error');
+    expect(orderBy?.reason).toContain('timeout of 30000ms exceeded');
+    expect(run.cases.find((c) => c.name === 'paging')?.verdict).not.toBe('error');
+  });
+
+  it('records a failed construct family as one error, and still runs the rest', async () => {
+    const http = healthyHttp();
+    const healthy = http.request;
+    http.request = jest.fn(async (config: any) => {
+      const params = config.method === 'POST'
+        ? new URLSearchParams(String(config.data ?? ''))
+        : new URL(String(config.url)).searchParams;
+      const where = params.get('oslc.where') ?? '';
+      // Set membership is only ever sent by the where-constructs family.
+      if (where.includes(' in [')) throw new Error('socket hang up');
+      // Filter correctly on the identity value, so a distinguishing value is
+      // confirmed and the construct family actually sends its requests.
+      const id = /^dcterms:identifier="PROBE-0(\d)"$/.exec(where);
+      if (id) return { status: 200, headers: {}, data: membersBody([R(Number(id[1]))]) };
+      return healthy(config);
+    }) as any;
+    const run = await runProbe({
+      http, sp: sp(), queryBase: QUERY_BASE, onDeleteUnsupported: 'stop', manifestWrite: noop,
+    });
+    const family = run.cases.find((c) => c.name === 'where-constructs');
+    expect(family?.verdict).toBe('error');
+    expect(family?.reason).toContain('socket hang up');
+    expect(run.cases.find((c) => c.name === 'select')?.verdict).not.toBe('error');
+  });
+
+  it('carries on when confirming a distinguishing value fails outright', async () => {
+    const http = healthyHttp();
+    const healthy = http.request;
+    let filters = 0;
+    http.request = jest.fn(async (config: any) => {
+      // the first oslc.where after prefix discovery is resolveDistinguishing's
+      if (`${config.url} ${config.data ?? ''}`.includes('oslc.where') && ++filters === 2) {
+        throw new Error('timeout of 30000ms exceeded');
+      }
+      return healthy(config);
+    }) as any;
+    const run = await runProbe({
+      http, sp: sp(), queryBase: QUERY_BASE, onDeleteUnsupported: 'stop', manifestWrite: noop,
+    });
+    const value = run.cases.find((c) => c.name === 'distinguishing-value');
+    expect(value?.verdict).toBe('inconclusive');
+    expect(value?.reason).toContain('timeout of 30000ms exceeded');
+    expect(run.cases.find((c) => c.name === 'paging')).toBeDefined();
+  });
+
+  it('records a POST-query that fails outright as an error, and queries by GET', async () => {
+    // Polarion's all-work-items base: a form POST never completes ("socket hang
+    // up" after 120 s), and post-versus-get runs before the guarded cases — so
+    // the whole capability was lost to it.
+    const http = healthyHttp();
+    const healthy = http.request;
+    http.request = jest.fn(async (config: any) => {
+      if (config.method === 'POST' && isQuery(config)) throw new Error('socket hang up');
+      return healthy(config);
+    }) as any;
+    const run = await runProbe({
+      http, sp: sp(), queryBase: QUERY_BASE, onDeleteUnsupported: 'stop', manifestWrite: noop,
+    });
+    const method = run.cases.find((c) => c.name === 'post-versus-get');
+    expect(method?.verdict).toBe('error');
+    expect(method?.reason).toContain('socket hang up');
+    expect(run.cases.find((c) => c.name === 'paging')?.verdict).not.toBe('error');
+  });
+
+  it('applies a configured per-request timeout to every request it sends', async () => {
+    const http = healthyHttp();
+    await runProbe({
+      http, sp: sp(), queryBase: QUERY_BASE, onDeleteUnsupported: 'stop', manifestWrite: noop,
+      requestTimeoutMs: 120_000,
+    } as any);
+    const timeouts = (http.request as any).mock.calls.map((c: any[]) => c[0].timeout);
+    expect(timeouts.length).toBeGreaterThan(10);
+    expect(new Set(timeouts)).toEqual(new Set([120_000]));
+  });
+
   it('stops before building a fixture when delete is unsupported and onDeleteUnsupported is stop', async () => {
     const http = ruledHttp([
       [isCreate, { status: 201, data: '', headers: { location: R(1) } }],

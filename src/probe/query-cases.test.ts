@@ -5,6 +5,8 @@ import {
   casePaging,
   caseWhereIdentity,
   caseNegationPair,
+  caseSearchTerms,
+  resolveDistinguishing,
   caseWhereConstructs,
   type CaseContext,
 } from './query-cases.js';
@@ -258,5 +260,98 @@ describe('caseNegationPair against a paged baseline', () => {
       known: { term: 'dcterms:identifier', value: 'A', uri: R(1) },
     } as any);
     expect(result.verdict).toBe('supported');
+  });
+});
+
+describe('caseSearchTerms — the request follows the oslc.searchTerms grammar', () => {
+  // OSLC Query: search_terms ::= string_esc ("," string_esc)* — each term is a
+  // QUOTED string. Polarion answers 500 to an unquoted term and the right hits to
+  // a quoted one, so an unquoted request measured the probe, not the server.
+  const titled = (titles: string[]): GroundTruth => ({
+    kind: 'sampled',
+    resources: titles.map((t, i) => ({ uri: R(i + 1), properties: new Map([[TITLE, [t]]]) })),
+    baseline: titles.map((_, i) => R(i + 1)),
+  });
+
+  /** A server that implements the grammar: quoted terms only, else 500. */
+  function grammarServer(hits: string[]) {
+    return {
+      request: jest.fn(async (config: any) => {
+        const params = config.method === 'POST'
+          ? new URLSearchParams(String(config.data))
+          : new URL(String(config.url)).searchParams;
+        const term = params.get('oslc.searchTerms') ?? '';
+        const quoted = /^"[^"]*"$/.test(term);
+        return {
+          status: quoted ? 200 : 500,
+          headers: { 'content-type': 'application/rdf+xml' },
+          data: quoted ? membersBody(hits) : 'malformed search terms',
+        };
+      }),
+    } as any;
+  }
+
+  it('is supported by a server that accepts only quoted terms', async () => {
+    const http = grammarServer([R(1)]);
+    const result = await caseSearchTerms(ctx(http, titled(['Aardvark', 'Badger', 'Capybara'])));
+    expect(result.verdict).toBe('supported');
+  });
+
+  // The word is unique within the five SAMPLED resources, not the collection:
+  // Polarion's "security" was in EL-11 and fifteen others outside the sample.
+  // A search is not an identity filter; it is judged by containment.
+  const sampleOfThree = (): GroundTruth => ({
+    ...titled(['Aardvark', 'Badger', 'Capybara']),
+    baseline: [R(1), R(2), R(3), R(4), R(5), R(6)],
+  });
+
+  it('is supported when the resource carrying the word comes back among others that carry it too', async () => {
+    const result = await caseSearchTerms(ctx(grammarServer([R(1), R(4), R(5)]), sampleOfThree()));
+    expect(result.verdict).toBe('supported');
+  });
+
+  it('is unsupported when the resource carrying the word is not among the results', async () => {
+    const result = await caseSearchTerms(ctx(grammarServer([R(2), R(4)]), sampleOfThree()));
+    expect(result.verdict).toBe('unsupported');
+  });
+
+  it('is ignored when the whole baseline comes back', async () => {
+    const result = await caseSearchTerms(ctx(grammarServer([R(1), R(2), R(3), R(4), R(5), R(6)]), sampleOfThree()));
+    expect(result.verdict).toBe('ignored');
+  });
+
+  it('sends the unique word as one quoted string', async () => {
+    const http = grammarServer([R(1)]);
+    await caseSearchTerms({ ...ctx(http, titled(['Aardvark', 'Badger', 'Capybara'])), usePost: false });
+    const url = new URL(String(http.request.mock.calls[0][0].url));
+    expect(url.searchParams.get('oslc.searchTerms')).toBe('"aardvark"');
+  });
+});
+
+describe('resolveDistinguishing — a fallback predicate says why', () => {
+  it('reports what dcterms:identifier returned before falling back to dcterms:title', async () => {
+    // Polarion: dcterms:identifier="DP-313" returns 0 though DP-313 carries it,
+    // so the filter verdicts end up resting on dcterms:title. That fallback is a
+    // finding about identifier filtering, and must not vanish from the reason.
+    const truth: GroundTruth = {
+      kind: 'sampled',
+      resources: [
+        { uri: R(1), properties: new Map([[IDENT, ['ID-1']], [TITLE, ['Aardvark']]]) },
+        { uri: R(2), properties: new Map([[IDENT, ['ID-2']], [TITLE, ['Badger']]]) },
+      ],
+      baseline: [R(1), R(2)],
+    };
+    const http = {
+      request: jest.fn(async (config: any) => {
+        const where = new URLSearchParams(String(config.data)).get('oslc.where') ?? '';
+        const hits = where === 'dcterms:title="Aardvark"' ? [R(1)] : [];
+        return { status: 200, headers: {}, data: membersBody(hits) };
+      }),
+    } as any;
+    const resolved = await resolveDistinguishing({ http, queryBase: QUERY_BASE, truth, usePost: true });
+    expect(resolved.known?.term).toBe('dcterms:title');
+    expect(resolved.reason).toContain('dcterms:title="Aardvark" returns exactly one resource');
+    expect(resolved.reason).toContain('dcterms:identifier="ID-1" (0)');
+    expect(resolved.reason).toContain('dcterms:identifier="ID-2" (0)');
   });
 });

@@ -23,6 +23,16 @@ export interface ProbeResponse {
 
 const DEFAULT_ACCEPT = 'application/rdf+xml';
 
+/**
+ * The same transport with a per-request timeout, overriding the client's own
+ * (oslc-client's axios instance sets 30 s). An unpaged query against a large
+ * query base can legitimately take longer, and a probe that times out measures
+ * the client's patience rather than the server's query support.
+ */
+export function withTimeout(http: ProbeHttp, timeoutMs: number): ProbeHttp {
+  return { request: (config) => http.request({ ...config, timeout: timeoutMs }) };
+}
+
 function baseHeaders(accept: string): Record<string, string> {
   return { 'Accept': accept, 'OSLC-Core-Version': '2.0' };
 }
@@ -39,12 +49,21 @@ async function send(
   config: Record<string, unknown>,
   exchangeFields: Pick<HttpExchange, 'method' | 'url' | 'requestHeaders' | 'requestParams' | 'requestBody'>
 ): Promise<ProbeResponse> {
-  const response = await http.request({
-    ...config,
-    validateStatus: () => true,
-    responseType: 'text',
-    transformResponse: [(body: unknown) => body],
-  });
+  let response: Awaited<ReturnType<ProbeHttp['request']>>;
+  try {
+    response = await http.request({
+      ...config,
+      validateStatus: () => true,
+      responseType: 'text',
+      transformResponse: [(body: unknown) => body],
+    });
+  } catch (err) {
+    // No status means no answer to record — but say WHICH request had none.
+    // "timeout of 30000ms exceeded" alone, out of ~30 requests per capability,
+    // left a Polarion run with nothing to act on.
+    const why = err instanceof Error ? err.message : String(err);
+    throw new Error(`${exchangeFields.method} ${exchangeFields.url}: ${why}`, { cause: err });
+  }
 
   const body = typeof response.data === 'string' ? response.data : String(response.data ?? '');
   const exchange: HttpExchange = {

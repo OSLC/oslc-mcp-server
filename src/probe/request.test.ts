@@ -85,3 +85,13 @@ describe('probeGet', () => {
     expect(result.transcript).not.toContain('body (decoded)');
   });
 });
+
+describe('a failed exchange names its request', () => {
+  it('says which request failed, not only how', async () => {
+    // Polarion: "could not be probed: timeout of 30000ms exceeded" on three
+    // capabilities, with nothing saying which of ~30 requests was slow.
+    const http = { request: jest.fn(async () => { throw new Error('timeout of 30000ms exceeded'); }) } as any;
+    await expect(probeQueryGet(http, 'https://elm.example.com/rm/views', [['oslc.orderBy', '+dcterms:title']]))
+      .rejects.toThrow('GET https://elm.example.com/rm/views?oslc.orderBy=%2Bdcterms%3Atitle: timeout of 30000ms exceeded');
+  });
+});

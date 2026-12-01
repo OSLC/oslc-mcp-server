@@ -14,6 +14,7 @@ import {
   judgeOrdering,
   judgePartition,
   judgeRange,
+  judgeSearch,
   memberURIs,
   type CaseResult,
 } from './verdicts.js';
@@ -165,7 +166,16 @@ export async function resolveDistinguishing(
     }
     const returned = memberURIs(response.body, ctx.queryBase);
     if (returned.length === 1 && returned[0] === candidate.uri) {
-      return { known: candidate, reason: `${candidate.term}="${candidate.value}" returns exactly one resource` };
+      // Name what was tried first. Every filter verdict rests on this value, and a
+      // fallback from dcterms:identifier to dcterms:title is itself a finding:
+      // against Polarion, identifier="DP-313" returns 0 though DP-313 carries it,
+      // and without this the report reads "where-identity: yes" as if identifier
+      // filtering worked.
+      const tried = notUnique.length > 0 ? `; tried first: ${notUnique.slice(0, 3).join(', ')}` : '';
+      return {
+        known: candidate,
+        reason: `${candidate.term}="${candidate.value}" returns exactly one resource${tried}`,
+      };
     }
     if (sameMembers(returned, ctx.truth.baseline)) {
       return {
@@ -173,7 +183,7 @@ export async function resolveDistinguishing(
           'and no value can be confirmed',
       };
     }
-    notUnique.push(`${candidate.value} (${returned.length})`);
+    notUnique.push(`${candidate.term}="${candidate.value}" (${returned.length})`);
   }
   return {
     reason: `no sampled value proved unique when queried: ${notUnique.slice(0, 3).join(', ')}`,
@@ -463,12 +473,17 @@ export async function caseSearchTerms(ctx: CaseContext): Promise<CaseResult> {
       'a search for a term unique to one resource returns a set smaller than the baseline'
     );
   }
-  const response = await send(ctx, [['oslc.searchTerms', found.term]]);
+  // Quoted: the grammar is `search_terms ::= string_esc ("," string_esc)*`, and a
+  // bare word is malformed. Polarion answers 500 to one and the right hits to the
+  // quoted form, so sending it bare measured the probe rather than the server.
+  // The term is a run of word characters (termForSearch splits on \W), so it
+  // carries no quote or backslash that would need escaping.
+  const response = await send(ctx, [['oslc.searchTerms', `"${found.term}"`]]);
   const failed = statusFailure('search-terms', response, 'a full-text search');
   if (failed) return failed;
 
   const members = memberURIs(response.body, ctx.queryBase);
-  const judged = judgeFilter({ returned: members, expectedURI: found.uri, baseline: ctx.truth.baseline });
+  const judged = judgeSearch({ returned: members, expectedURI: found.uri, baseline: ctx.truth.baseline });
   return {
     name: 'search-terms',
     ...judged,

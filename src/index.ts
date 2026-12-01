@@ -27,6 +27,12 @@ interface CliArgs {
    * real side effects on the server being served. Nothing is probed without it.
    */
   probeOslc?: boolean;
+
+  /**
+   * Per-request timeout for `--probe-oslc`, in milliseconds. The client's own
+   * default (30 s) applies without it. Polarion's unpaged queries exceeded it.
+   */
+  probeTimeoutMs?: number;
 }
 
 /**
@@ -44,6 +50,15 @@ function parseArgs(argv: string[]): CliArgs {
       case '--password': args.password = argv[++i]; break;
       case '--configuration-context': args.configurationContext = argv[++i]; break;
       case '--probe-oslc': args.probeOslc = true; break;
+      case '--probe-timeout': {
+        const ms = Number(argv[++i]);
+        if (!Number.isInteger(ms) || ms <= 0) {
+          console.error(`Error: --probe-timeout takes a positive whole number of milliseconds, got "${argv[i]}".`);
+          process.exit(1);
+        }
+        args.probeTimeoutMs = ms;
+        break;
+      }
     }
   }
   return args;
@@ -229,7 +244,9 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  await startServer(started, { reportPath, reportBaseDir, probeOslc: args.probeOslc });
+  await startServer(started, {
+    reportPath, reportBaseDir, probeOslc: args.probeOslc, probeTimeoutMs: args.probeTimeoutMs,
+  });
 }
 
 main().catch((err) => {

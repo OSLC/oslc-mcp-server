@@ -124,6 +124,14 @@ function describeProvider(sp: DiscoveredServiceProvider, prefix: string, probes?
  * prefix (`where:equality`, `prefix-discovery:oslc.select`) collapse onto one
  * line, so a 15-capability report stays readable.
  */
+/**
+ * Cases whose reason is printed even on success, because other verdicts rest on
+ * them. `distinguishing-value` names the predicate and value that every `where`,
+ * negation and construct verdict was measured on — `dcterms:identifier`, or the
+ * `dcterms:title` fallback when identifier filtering matched nothing.
+ */
+const ALWAYS_EXPLAINED = new Set(['distinguishing-value']);
+
 function queryFeatureLines(queryBase: string, probes?: ReadonlyMap<string, ProbeRun>): string[] {
   if (!probes) {
     return ['  - query features: not probed (start with `--probe-oslc` to measure them)'];
@@ -161,8 +169,10 @@ function queryFeatureLines(queryBase: string, probes?: ReadonlyMap<string, Probe
   for (const c of singles) {
     // The reason is what makes a non-support verdict actionable — "ignored" alone
     // does not say whether the server chose its own page size or dropped the filter.
-    lines.push(`    ${c.name}: ${mark(c.verdict)}` +
-      (c.verdict === 'supported' ? '' : ` — ${c.reason}`));
+    // A case other verdicts rest on is explained even when it succeeded: its
+    // reason names the predicate every filter verdict was measured on.
+    const explain = c.verdict !== 'supported' || ALWAYS_EXPLAINED.has(c.name);
+    lines.push(`    ${c.name}: ${mark(c.verdict)}` + (explain ? ` — ${c.reason}` : ''));
   }
   // Say which ground truth the verdicts actually rest on. This once asserted
   // sampling while the verdicts beneath it read "inconclusive — fixture not

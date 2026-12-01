@@ -131,9 +131,18 @@ describe('chooseFixtureType', () => {
     expect(chooseFixtureType(sp)?.title).toBe('Light');
   });
 
-  it('ignores a factory with no shape — no shape means no tool and no schema', () => {
-    const sp = { factories: [{ ...factory('Shapeless', 0), shape: null }, factory('Usable', 3)] } as any;
-    expect(chooseFixtureType(sp)?.title).toBe('Usable');
+  it('falls back to a factory with no shape when none publishes one', () => {
+    // Polarion advertises 23 creation factories and publishes no shapes at all.
+    // Skipping shapeless factories reported "no creation factory advertised" and
+    // dropped every capability to read-only — while the factories accept a
+    // create with nothing but a title, which is all the fixture sends.
+    const sp = { factories: [{ ...factory('Task', 0), shape: undefined }] } as any;
+    expect(chooseFixtureType(sp)?.title).toBe('Task');
+  });
+
+  it('still prefers a factory with a shape over one without', () => {
+    const sp = { factories: [{ ...factory('Shapeless', 0), shape: undefined }, factory('Shaped', 2)] } as any;
+    expect(chooseFixtureType(sp)?.title).toBe('Shaped');
   });
 
   it('returns null when nothing is creatable', () => {
@@ -348,6 +357,13 @@ describe('choosing a fixture type for a particular query capability', () => {
   it('still prefers the least demanding shape among matching factories', () => {
     const sp = { factories: [factory('Heavy', REQUIREMENT, 5), factory('Light', REQUIREMENT, 1)] } as any;
     expect(chooseFixtureType(sp, REQUIREMENT)?.title).toBe('Light');
+  });
+
+  it('matches the resource type among factories without shapes too', () => {
+    const shapeless = (title: string, type: string) => ({ ...factory(title, type), shape: undefined });
+    const sp = { factories: [shapeless('Collection', COLLECTION), shapeless('Requirement', REQUIREMENT)] } as any;
+    expect(chooseFixtureType(sp, COLLECTION)?.title).toBe('Collection');
+    expect(chooseFixtureType(sp, 'http://open-services.net/ns/qm#TestCase')).toBeNull();
   });
 
   it('considers every factory when no resource type is given', () => {

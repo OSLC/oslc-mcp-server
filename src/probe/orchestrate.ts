@@ -1,5 +1,5 @@
 import type { DiscoveredServiceProvider } from 'oslc-service/mcp';
-import { probeGet, probeQueryGet, probeQueryPost, type ProbeHttp } from './request.js';
+import { probeGet, probeQueryGet, probeQueryPost, withTimeout, type ProbeHttp } from './request.js';
 import {
   chooseFixtureType,
   createManifest,
@@ -39,8 +39,13 @@ async function detectUsePost(
   http: ProbeHttp,
   queryBase: string
 ): Promise<{ usePost: boolean; caseResult: CaseResult }> {
-  const caseResult = await casePostVersusGet({ http, queryBase, usePost: true, truth: emptyTruth() });
-  const postRefused = /POST answered \d+ while GET answered/.test(caseResult.reason);
+  // Guarded like every other case: Polarion's all-work-items base never answers
+  // a form POST, and unguarded that one request lost the whole capability. An
+  // exchange that failed says nothing in POST's favour, so the rest go by GET.
+  const caseResult = await guarded('post-versus-get',
+    () => casePostVersusGet({ http, queryBase, usePost: true, truth: emptyTruth() }));
+  const postRefused = caseResult.verdict === 'error'
+    || /POST answered \d+ while GET answered/.test(caseResult.reason);
   return { usePost: !postRefused, caseResult };
 }
 
@@ -238,7 +243,7 @@ async function runCases(ctx: CaseContext): Promise<CaseResult[]> {
   // a reason already established. DOORS Next predefines none, and without this
   // its select, where and construct cases all recorded 400s that said nothing
   // about its query support.
-  const results: CaseResult[] = [...(await casePrefixDiscovery(ctx))];
+  const results: CaseResult[] = [...(await guardedMany('prefix-discovery', () => casePrefixDiscovery(ctx)))];
   const predefined = results.some((r) => r.verdict === 'supported');
   const declared: CaseContext = predefined ? ctx : { ...ctx, prefixes: PROBE_PREFIXES };
   if (!predefined) {
@@ -253,7 +258,12 @@ async function runCases(ctx: CaseContext): Promise<CaseResult[]> {
   // Confirm, by query, a value that identifies exactly one resource — once, so
   // every filter case builds on the same confirmed value instead of each trusting
   // a sample of five that may not be unique across the collection.
-  const resolved = await resolveDistinguishing(declared);
+  let resolved: Awaited<ReturnType<typeof resolveDistinguishing>>;
+  try {
+    resolved = await resolveDistinguishing(declared);
+  } catch (err) {
+    resolved = { reason: `the exchange failed: ${messageOf(err)}` };
+  }
   const withKnown: CaseContext = { ...declared, known: resolved.known, knownReason: resolved.reason };
   results.push({
     name: 'distinguishing-value',
@@ -266,11 +276,40 @@ async function runCases(ctx: CaseContext): Promise<CaseResult[]> {
     transcripts: [],
   });
 
-  const single = [caseBareGet, caseWhereIdentity, caseNegationPair,
-                  caseSelect, caseOrderBy, casePaging, caseSearchTerms];
-  for (const one of single) results.push(await one(withKnown));
-  results.push(...(await caseWhereConstructs(withKnown)));
+  const single: Array<[string, (c: CaseContext) => Promise<CaseResult>]> = [
+    ['bare-query', caseBareGet], ['where-identity', caseWhereIdentity], ['negation-pair', caseNegationPair],
+    ['select', caseSelect], ['order-by', caseOrderBy], ['paging', casePaging], ['search-terms', caseSearchTerms],
+  ];
+  for (const [name, one] of single) results.push(await guarded(name, () => one(withKnown)));
+  results.push(...(await guardedMany('where-constructs', () => caseWhereConstructs(withKnown))));
   return results;
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * One case, with an exchange that failed outright (a timeout, a dropped
+ * connection) recorded as that case's `error` rather than thrown. Thrown, it
+ * abandoned every case for the capability — Polarion lost three capabilities
+ * whole to one slow request each.
+ */
+async function guarded(name: string, run: () => Promise<CaseResult>): Promise<CaseResult> {
+  try {
+    return await run();
+  } catch (err) {
+    return { name, verdict: 'error', reason: `the exchange failed: ${messageOf(err)}`, transcripts: [] };
+  }
+}
+
+/** {@link guarded} for a case that reports a family of results. */
+async function guardedMany(family: string, run: () => Promise<CaseResult[]>): Promise<CaseResult[]> {
+  try {
+    return await run();
+  } catch (err) {
+    return [{ name: family, verdict: 'error', reason: `the exchange failed: ${messageOf(err)}`, transcripts: [] }];
+  }
 }
 
 /** Every case marked inconclusive for one reason, without sending anything. */
@@ -306,8 +345,14 @@ export async function runProbe(args: {
    * server that supports it perfectly well.
    */
   csrfToken?: string;
+  /**
+   * Per-request timeout in milliseconds, overriding the client's own. Absent
+   * means the client's default applies (oslc-client: 30 s).
+   */
+  requestTimeoutMs?: number;
 }): Promise<ProbeRun> {
-  const { http, sp, queryBase, onDeleteUnsupported, manifestWrite, csrfToken, resourceType } = args;
+  const { sp, queryBase, onDeleteUnsupported, manifestWrite, csrfToken, resourceType } = args;
+  const http = args.requestTimeoutMs ? withTimeout(args.http, args.requestTimeoutMs) : args.http;
   const manifest = createManifest(manifestWrite);
   const serviceProvidersWritten: string[] = [];
   const needingCleanup: string[] = [];
@@ -333,7 +378,13 @@ export async function runProbe(args: {
   // ── Phase 1: can this server be written to, and can what it writes be removed? ──
   const factory = chooseFixtureType(sp, resourceType);
   if (!factory || !factory.creationURI) {
-    return readOnly('no creation factory advertised', null);
+    // Two different findings: a provider with no factory at all, and one whose
+    // factories make other types than this capability queries (ETM, throughout).
+    const advertised = sp.factories.some((f) => f.creationURI);
+    return readOnly(
+      resourceType && advertised ? `no creation factory makes ${resourceType}` : 'no creation factory advertised',
+      null
+    );
   }
 
   const specs = fixtureSpecs();

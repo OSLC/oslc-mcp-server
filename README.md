@@ -38,6 +38,7 @@ CLI overrides environment variables.
 | `--password <pass>` | `OSLC_PASSWORD` | Password for authenticated servers |
 | `--configuration-context <uri>` | `OSLC_CONFIGURATION_CONTEXT` | OSLC `Configuration-Context` URI |
 | `--probe-oslc` | — | Probe every query capability at startup and report what each supports. **Off by default; nothing is probed without it.** Writes a fixture — see *What `--probe-oslc` measures* |
+| `--probe-timeout <ms>` | — | Per-request timeout for `--probe-oslc`. Defaults to the client's 30000. Raise it for large query bases whose unpaged queries are slow. `probe_oslc` takes the same as `timeoutMs` |
 
 ### Configuration file
 
@@ -321,7 +322,7 @@ returned. No request declares `oslc.prefix`: the run is measuring which prefixes
 | `select` | `oslc.select=dcterms:title`, then `dcterms:creator{foaf:name}` | the flat projection narrowed what came back; the reason says whether the nested property actually appeared | `ignored`: accepted and the properties did not narrow. `unsupported`: the flat form 4xx'd |
 | `order-by` | `oslc.orderBy=+dcterms:title`, then `-dcterms:title` | the leading member differs between the two | `ignored`: both orders lead with the same member, so ordering was not applied — **your EWM case**. `unsupported`: either direction 4xx'd |
 | `paging` | `oslc.pageSize=2` | a page of exactly 2 **and** an `oslc:nextPage` | `ignored` twice over: the whole baseline came back, *or* a page of the server's own size with `nextPage` (administrator-configured paging, which OSLC permits — paging works, you just cannot size it). `unsupported` only when the collection is truncated with **no** `nextPage`, so the rest is unreachable |
-| `search-terms` | `oslc.searchTerms=<word unique to one resource>` | that resource, by identity | `unsupported`: 4xx — **your EWM case**, full-text search is not implemented. Optional in OSLC |
+| `search-terms` | `oslc.searchTerms="<word unique to one resource>"` — quoted, as the grammar's `string_esc` requires; a bare word is malformed | that resource is **among** the results, which are not the whole baseline — by containment, since the word is unique only within the sample | `unsupported`: 4xx — **your EWM case**, full-text search is not implemented. Optional in OSLC |
 | `prefix-discovery:oslc.where` | `oslc.where=dcterms:identifier="R-7"` with **no `oslc.prefix` declaration** | the server predefines `dcterms`: the undeclared prefix was accepted *and took effect* | `unsupported`: 4xx, so `dcterms` is not predefined for filtering. `inconclusive` when the clause was accepted but **ignored** — acceptance then says nothing about the prefix. A server that ignores `oslc.where` accepts every prefix, and reading that as "all prefixes predefined" is exactly backwards |
 | `prefix-discovery:oslc.select` | `oslc.select=dcterms:title`, likewise undeclared | `dcterms` is predefined for projection too | `unsupported`: 4xx. Probed separately from the above because a server may resolve prefixes when filtering but not when projecting |
 
@@ -347,6 +348,14 @@ identity, but three things cannot be measured at all: properties silently droppe
 an update becomes visible to query, and whether a created resource becomes visible to query. A `403`
 there is an authorization outcome, not a capability one — the probe reports what the server said and
 does not guess which.
+
+`no creation factory advertised` means the service provider has none. `no creation factory makes <type>`
+means it has factories, but none makes the type this capability queries. A factory that publishes no
+resource shape is still used when no shaped one matches: its requirements are unknown, but a create
+carrying only a title is often enough (Polarion's are all like this).
+
+A request that fails outright — a timeout, a dropped connection — is recorded as that case's `error`,
+naming the request, and the remaining cases still run.
 
 #### Each construct is judged against its own correct answer
 
