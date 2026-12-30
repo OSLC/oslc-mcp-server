@@ -268,6 +268,7 @@ export const GENERIC_TOOLS: McpToolDefinition[] = [
           description: 'What to do if the server does not support DELETE: stop and report (default), proceed and accept a permanently populated target, or fall back to read-only.',
         },
         reportPath: { type: 'string', description: 'Where to write the full report, transcripts included: a .md file inside the configuration folder. Relative paths start there.' },
+        timeoutMs: { type: 'number', description: "Per-request timeout in milliseconds. Defaults to the client's own (30000). Raise it for large query bases whose unpaged queries are slow." },
       },
       required: [],
     },
@@ -589,7 +590,8 @@ function writeDiscoveryReport(
  * job is to serve tools, and a measurement failure is not a reason to refuse.
  */
 async function probeEveryQueryCapability(
-  runtimes: ServerRuntime[]
+  runtimes: ServerRuntime[],
+  requestTimeoutMs?: number
 ): Promise<Map<string, Map<string, ProbeRun>>> {
   const all = new Map<string, Map<string, ProbeRun>>();
   const total = runtimes.reduce((n, r) => n + r.discovery.serviceProviders
@@ -619,6 +621,7 @@ async function probeEveryQueryCapability(
             // So the fixture is created from a factory this capability can see.
             resourceType: query.resourceType || undefined,
             csrfToken: await jazzCsrfToken(runtime.spec.client, runtime.spec.config.serverURL),
+            requestTimeoutMs,
           }));
         } catch (err) {
           console.error(
@@ -667,6 +670,9 @@ export interface StartOptions {
    * this process exists to serve. Meant for a test environment.
    */
   probeOslc?: boolean;
+
+  /** Per-request timeout for the startup probe, in ms. The client's default otherwise. */
+  probeTimeoutMs?: number;
 }
 
 export async function startServer(
@@ -744,7 +750,9 @@ export async function startServer(
   // question: a query capability advertises a queryBase and its resource types
   // and says nothing about which of oslc.where/select/orderBy/paging, or which
   // where constructs, the server implements.
-  const probes = options.probeOslc ? await probeEveryQueryCapability(runtimes) : undefined;
+  const probes = options.probeOslc
+    ? await probeEveryQueryCapability(runtimes, options.probeTimeoutMs)
+    : undefined;
 
   writeDiscoveryReport(
     runtimes, options.reportPath ?? DEFAULT_REPORT_PATH, options.reportBaseDir, probes
@@ -877,6 +885,7 @@ export async function startServer(
             const probeArgs = (args ?? {}) as {
               serviceProviderURI?: string; queryBase?: string;
               onDeleteUnsupported?: 'stop' | 'proceed' | 'read-only'; reportPath?: string;
+              timeoutMs?: number;
             };
             const target = probeArgs.serviceProviderURI
               ? runtime.discovery.serviceProviders.find((p) => p.uri === probeArgs.serviceProviderURI)
@@ -902,6 +911,7 @@ export async function startServer(
               onDeleteUnsupported: probeArgs.onDeleteUnsupported ?? 'stop',
               manifestWrite: (line: string) => console.error(`[probe:manifest] ${line}`),
               csrfToken: await jazzCsrfToken(client, config.serverURL),
+              requestTimeoutMs: probeArgs.timeoutMs,
             });
             // The file carries the transcripts; the tool result carries the
             // findings. A run over a provider with hundreds of members produces

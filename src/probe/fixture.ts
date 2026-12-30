@@ -261,9 +261,14 @@ const ALREADY_SENT = new Set([
  * Prefer the factory whose shape demands the fewest required properties: the
  * fixture only needs an identifier, a title and an optional note, so a shape
  * with many mandatory properties is likely to fail creation for reasons that
- * have nothing to do with the capability under test. A factory without a
- * shape is skipped — there is no schema to satisfy, and no tool is generated
- * for it either.
+ * have nothing to do with the capability under test.
+ *
+ * A factory without a shape is a fallback, used only when no matching factory
+ * has one: without a shape, what it requires is unknown, so a shaped factory is
+ * the safer bet. But skipping shapeless factories outright sent Polarion — 23
+ * factories, no shapes — to read-only with "no creation factory advertised",
+ * although each accepts a create carrying only a title. A create that fails
+ * still degrades to read-only, with the server's own reason.
  */
 export function chooseFixtureType(
   sp: DiscoveredServiceProvider,
@@ -278,15 +283,15 @@ export function chooseFixtureType(
    */
   resourceType?: string
 ): DiscoveredFactory | null {
-  const usable = sp.factories.filter((f) => f.shape && f.creationURI);
-  if (usable.length === 0) return null;
-
+  const creatable = sp.factories.filter((f) => f.creationURI);
   const matching = resourceType
-    ? usable.filter((f) => f.resourceType === resourceType)
-    : usable;
+    ? creatable.filter((f) => f.resourceType === resourceType)
+    : creatable;
   // No factory makes what this capability queries — ETM's fifteen capabilities
   // are all like this. The caller samples instead; see runProbe.
   if (matching.length === 0) return null;
 
-  return matching.reduce((best, f) => (requiredCount(f) < requiredCount(best) ? f : best));
+  const shaped = matching.filter((f) => f.shape);
+  const pool = shaped.length > 0 ? shaped : matching;
+  return pool.reduce((best, f) => (requiredCount(f) < requiredCount(best) ? f : best));
 }

@@ -269,6 +269,18 @@ describe('query features in the report', () => {
     expect(text).toContain('paging: ignored — the server chose its own page size');
   });
 
+  it('names the value the filter verdicts rest on, even when it was confirmed', () => {
+    // Every where/negation/construct verdict is measured on this one value. When
+    // it is a fallback predicate (dcterms:title, because dcterms:identifier never
+    // matched), a bare "yes" lets "where-identity: yes" read as "filtering on
+    // identifier works" against a server where it returns nothing.
+    const text = report(new Map([[QUERY_BASE, run([
+      { name: 'distinguishing-value', verdict: 'supported',
+        reason: 'dcterms:title="Aardvark" returns exactly one resource' },
+    ])]]));
+    expect(text).toContain('distinguishing-value: yes — dcterms:title="Aardvark" returns exactly one resource');
+  });
+
   it('renders a case added later without being told about it', () => {
     // The point of rendering the whole run: a new probe case must not be measured
     // and then silently dropped from the report.

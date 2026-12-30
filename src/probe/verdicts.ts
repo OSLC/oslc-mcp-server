@@ -80,6 +80,29 @@ export function judgeFilter(args: {
 }
 
 /**
+ * Did a full-text search find the resource that carries the word?
+ *
+ * By containment, not identity. The word is unique among the SAMPLED resources,
+ * not the collection: Polarion's "security" was in EL-11 and fifteen others
+ * outside the sample, and judging that as a filter called a working search
+ * "NO". A server ignoring the parameter still shows: it returns the baseline.
+ */
+export function judgeSearch(args: {
+  returned: string[];
+  expectedURI: string;
+  baseline: string[];
+}): { verdict: Verdict; reason: string } {
+  const { returned, expectedURI, baseline } = args;
+  const judged = judgeFilter(args);
+  if (judged.verdict !== 'unsupported' || !returned.includes(expectedURI)) return judged;
+  return {
+    verdict: 'supported',
+    reason: `${returned.length} resource(s) returned, including the one that carries the word; ` +
+      `it was unique only within the sample, so others may carry it too (baseline ${baseline.length})`,
+  };
+}
+
+/**
  * A clause whose correct answer is the baseline MINUS one resource — `a!="v"`.
  *
  * Judged by exclusion rather than by an exact expected set, because the baseline
