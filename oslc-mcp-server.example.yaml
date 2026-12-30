@@ -18,6 +18,16 @@
 # below do not need it. Falls back to ${baseUrl}/oslc/catalog for servers
 # that publish no rootservices.
 #
+# ── trustedOrigins ──────────────────────────────────────────────────────
+# Optional. This server's credentials go only to the hosts of its baseUrl,
+# catalogUrl, oauth issuer and serviceProviders. List any other host that
+# takes part in signing in, such as JTS or an identity provider:
+#
+#     trustedOrigins:
+#       - https://jts.example.com
+#
+# Only hosts of this deployment: whatever is listed receives the password.
+#
 # ── configurationContext ────────────────────────────────────────────────
 # Required against configuration-enabled ELM project areas: it names the
 # stream or baseline requests resolve against. Without it the application

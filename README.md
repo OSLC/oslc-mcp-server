@@ -34,6 +34,7 @@ CLI overrides environment variables.
 | `--config <path>` | `OSLC_CONFIG_FILE` | Configuration file (see below). Supersedes the flags below |
 | `--server <url>` | `OSLC_SERVER_URL` | **Required unless `--config` is given.** Base URL of the OSLC server |
 | `--catalog <url>` | `OSLC_CATALOG_URL` | Catalog URL. Discovered when omitted (see *Catalog resolution*) |
+| `--trusted-origin <url>` | `OSLC_TRUSTED_ORIGINS` (comma-separated) | Another host that may receive the credentials. Repeatable. See [Trusted hosts](#trusted-hosts) |
 | `--username <user>` | `OSLC_USERNAME` | Username for authenticated servers |
 | `--password <pass>` | `OSLC_PASSWORD` | Password for authenticated servers |
 | `--configuration-context <uri>` | `OSLC_CONFIGURATION_CONTEXT` | OSLC `Configuration-Context` URI |
@@ -72,6 +73,7 @@ servers:
 | `alias` | yes | — must be unique across servers |
 | `baseUrl` | yes | — |
 | `catalogUrl` | no | discovered from `rootservices` |
+| `trustedOrigins` | no | none beyond the hosts already named for this server — see [Trusted hosts](#trusted-hosts) |
 | `configurationContext` | no | none. Fallback for the server's service providers |
 | `credentials` | no | unauthenticated |
 | `oauth` | no | none. For servers that accept no username and password |
@@ -149,6 +151,24 @@ Because the cache is keyed by identity rather than by server, **one sign-in cove
 This needs `oslc-client >= 4.2.0`, which added the credential-provider seam.
 
 **Scoping discovery.** `serviceProviders` restricts startup to the listed providers and **the catalog is never fetched**. This matters because on an ELM application **one service provider is one project area**, and a production server may have thousands — an unscoped startup would crawl every one. Omit the list and the catalog is walked as before.
+
+#### Trusted hosts
+
+The assistant picks URLs out of text that other people wrote, so a link in a requirement must not decide where your password goes. Each server's credentials are sent only to the hosts of its `baseUrl`, `catalogUrl`, OAuth `issuer` and `serviceProviders`, plus any listed in `trustedOrigins`:
+
+```yaml
+    trustedOrigins:
+      - https://jts.example.com
+      - https://*.jazz.example.com     # subdomains, not jazz.example.com itself
+```
+
+Scheme, host and port must match; paths are ignored. Add a host only if it belongs to your deployment, typically JTS, a Jazz Authorization Server or an identity provider with a host of its own. Startup prints the resulting list.
+
+For any other host:
+
+- a tool call that names a URL on it is refused before anything is requested, and if another configured server owns that host, the error names the tool to use instead;
+- a redirect to it is not followed, and nothing is written to it;
+- a link that discovery follows, such as a resource shape on a public host, is still read, but without credentials.
 
 **Catalog resolution**: an explicit `catalogUrl` wins; otherwise `${baseUrl}/rootservices` is read and the domain's service-providers predicate used. Both namespace generations are recognised — the ELM `oslc_rm:`/`oslc_qm:`/`oslc_cm:`/`oslc_am:` forms under `open-services.net/xmlns/<domain>/1.0/`, and the OSLC 3.0 forms under `open-services.net/ns/<domain>#` — with OSLC Core's generic `oslc:serviceProviderCatalog` as a last resort. An application may advertise several catalogs, so selection is by domain predicate rather than by taking the first found. `oslc_config:cmServiceProviders` is never matched: it is a catalog of configurations, not of service providers.
 
@@ -281,6 +301,8 @@ to sort them into. Whether a missing capability is a conformant choice or someth
 judgement about the specification — and conflating the two wastes a vendor's time while costing the
 reports that *are* worth raising their credibility. A server that does not implement `oslc.orderBy`
 has done nothing wrong.
+
+`reportPath` must be a `.md` file inside the configuration file's folder (the working directory without one). An existing file is replaced only if it is an earlier probe report.
 
 ### What `--probe-oslc` measures
 

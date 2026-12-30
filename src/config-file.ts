@@ -74,6 +74,13 @@ export interface ServerEntry {
   oauth?: OAuthEntry;
   serviceProviders?: ServiceProviderEntry[];
   /**
+   * Further hosts that may receive this server's credentials, as URLs or
+   * `https://*.example.com`. The hosts of `baseUrl`, `catalogUrl`, the OAuth
+   * `issuer` and `serviceProviders` are included already; this is for others
+   * that take part in signing in, such as JTS on a host of its own.
+   */
+  trustedOrigins?: string[];
+  /**
    * An adapter to put in front of this server's generated tools.
    *
    * Only `rse-sysml` exists: it serves Rhapsody SE from the OMG SysML v2 API
@@ -227,6 +234,11 @@ export function parseConfigFile(yamlText: string): ConfigFile {
       };
     });
 
+    if (s.trustedOrigins !== undefined && !(Array.isArray(s.trustedOrigins)
+        && s.trustedOrigins.every((o) => typeof o === 'string' && o.length > 0))) {
+      throw new Error(`Server \`${alias}\`: \`trustedOrigins\` must be a list of URLs.`);
+    }
+
     if (s.adapter !== undefined && s.adapter !== 'rse-sysml') {
       // Silently ignoring this would leave an operator believing a server is
       // adapted when it is not, which is the hardest kind of configuration
@@ -248,6 +260,7 @@ export function parseConfigFile(yamlText: string): ConfigFile {
       credentials,
       oauth,
       serviceProviders,
+      trustedOrigins: s.trustedOrigins as string[] | undefined,
       adapter: s.adapter === 'rse-sysml' ? 'rse-sysml' : undefined,
     };
   });

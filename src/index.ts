@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 
 import { join } from 'node:path';
-import { OSLCClient } from 'oslc-client';
 import { discover, discoverFromServiceProviders } from './discovery.js';
 import { startServer, type StartedServer } from './server.js';
 import { loadConfigFile } from './config-file.js';
 import { resolveCredentials, resolveOAuth } from './credentials.js';
-import { buildClientOptions, TokenStore } from './oauth-credential.js';
+import { TokenStore } from './oauth-credential.js';
+import { createServerClient } from './server-client.js';
+import { describeError, trustedOriginsFor } from './trusted-origins.js';
 import { createAuthorizationCodeRequester } from './oauth-authcode.js';
 import { requestToken } from './oauth-token.js';
 import { resolveCatalogUrl, unresolvedCatalog, type CatalogResolution } from './catalog-resolution.js';
@@ -19,6 +20,8 @@ interface CliArgs {
   username?: string;
   password?: string;
   configurationContext?: string;
+  /** From `--trusted-origin`, which may be repeated. */
+  trustedOrigins?: string[];
 
   /**
    * Probe every discovered query capability at startup and report what each one
@@ -43,6 +46,7 @@ function parseArgs(argv: string[]): CliArgs {
       case '--username': args.username = argv[++i]; break;
       case '--password': args.password = argv[++i]; break;
       case '--configuration-context': args.configurationContext = argv[++i]; break;
+      case '--trusted-origin': (args.trustedOrigins ??= []).push(argv[++i]); break;
       case '--probe-oslc': args.probeOslc = true; break;
     }
   }
@@ -87,6 +91,7 @@ function resolveServers(args: CliArgs):
           password,
           configurationContext: entry.configurationContext,
           adapter: entry.adapter,
+          trustedOrigins: entry.trustedOrigins,
           oauth: oauth ?? undefined,
         },
         serviceProviderURIs: (entry.serviceProviders ?? []).map((sp) => sp.uri),
@@ -105,7 +110,7 @@ function resolveServers(args: CliArgs):
     console.error(
       'Usage: oslc-mcp-server --config <file>\n' +
       '       oslc-mcp-server --server <url> [--catalog <url>] [--username <user>] ' +
-      '[--password <pass>] [--configuration-context <uri>]'
+      '[--password <pass>] [--configuration-context <uri>] [--trusted-origin <url>]...'
     );
     process.exit(1);
   }
@@ -119,6 +124,8 @@ function resolveServers(args: CliArgs):
       password: args.password ?? process.env.OSLC_PASSWORD ?? '',
       configurationContext:
         args.configurationContext ?? process.env.OSLC_CONFIGURATION_CONTEXT,
+      trustedOrigins: args.trustedOrigins ??
+        process.env.OSLC_TRUSTED_ORIGINS?.split(',').map((o) => o.trim()).filter(Boolean),
     },
     serviceProviderURIs: [],
   }] };
@@ -169,12 +176,10 @@ async function main(): Promise<void> {
       );
     }
 
-    const client = new OSLCClient(
-      config.username || undefined,
-      config.password || undefined,
-      config.configurationContext ?? null,
-      buildClientOptions(config.oauth ?? null, tokens)
-    );
+    const client = createServerClient(alias, config, serviceProviderURIs, tokens);
+    const origins = new Set(trustedOriginsFor(config, serviceProviderURIs)
+      .map((o) => o.replace(/^(https?:\/\/[^/]+).*$/i, '$1')));
+    console.error(`[startup] ${alias}: credentials go only to ${[...origins].join(', ')}`);
 
     // An explicit value, else whatever rootservices advertises. Never a guess.
     //
@@ -192,7 +197,7 @@ async function main(): Promise<void> {
       try {
         catalog = await resolveCatalogUrl(client, config.serverURL, config.catalogURL || undefined);
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = describeError(error);
         // One server's missing catalog must not take down the others. Without a
         // catalog an UNSCOPED server has nothing to enumerate, so it is left
         // out rather than started with no tools and no explanation.

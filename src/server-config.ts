@@ -24,7 +24,11 @@ export interface ServerConfig {
   oauth?: ResolvedOAuth;
   /** An adapter in front of this server's tools; see `ServerEntry.adapter`. */
   adapter?: 'rse-sysml';
-
+  /**
+   * Further hosts that may receive this server's credentials, beyond those its other settings
+   * name — see `trustedOriginsFor`.
+   */
+  trustedOrigins?: string[];
 }
 
 /** One configured server, ready to construct a client for. */

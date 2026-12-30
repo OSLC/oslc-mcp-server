@@ -37,6 +37,8 @@ import { runProbe, type ProbeRun } from './probe/orchestrate.js';
 import { formatProbeReport } from './probe/report.js';
 import { writeFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import { writeProbeReport } from './probe-report-path.js';
+import { assertToolUrls, describeError, type OriginScope } from './trusted-origins.js';
 import { checkTurtleSupport, formatTurtleCheck, type HttpGetter } from './representation.js';
 import { buildPrefixDeclaration, undeclarablePrefixes } from './oslc-prefixes.js';
 import { membersFromStore, totalCountFromStore } from './oslc-members.js';
@@ -265,7 +267,7 @@ export const GENERIC_TOOLS: McpToolDefinition[] = [
           enum: ['stop', 'proceed', 'read-only'],
           description: 'What to do if the server does not support DELETE: stop and report (default), proceed and accept a permanently populated target, or fall back to read-only.',
         },
-        reportPath: { type: 'string', description: 'File path to write the full report, transcripts included.' },
+        reportPath: { type: 'string', description: 'Where to write the full report, transcripts included: a .md file inside the configuration folder. Relative paths start there.' },
       },
       required: [],
     },
@@ -650,8 +652,8 @@ export interface StartOptions {
   reportPath?: string;
 
   /**
-   * Directory a relative `reportPath` — and a relative `reportPath` argument to
-   * the probe tool — resolves against. The configuration file's directory when
+   * Directory a relative `reportPath` resolves against, and the only one the
+   * probe tool's `reportPath` argument can write in. The configuration file's directory when
    * the servers came from one; the working directory otherwise. Without it a
    * report lands wherever the process happened to be started.
    */
@@ -765,6 +767,12 @@ export async function startServer(
     return null;
   }
 
+  const scopes = new Map<ServerRuntime, OriginScope>(runtimes.map((r) => [r, {
+    alias: r.spec.alias,
+    prefix: r.spec.prefix,
+    trusts: (url) => r.spec.client.isTrustedOrigin(url),
+  }]));
+
   // Register handlers
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: runtimes.flatMap((r) => r.tools),
@@ -786,6 +794,8 @@ export async function startServer(
 
     try {
       let result: string;
+
+      assertToolUrls(inner, args, scopes.get(runtime)!, [...scopes.values()]);
 
       const generatedHandler = runtime.handlers.get(inner);
       // The generated create_* and query_* tools are the OSLC factories and
@@ -896,19 +906,21 @@ export async function startServer(
             // The file carries the transcripts; the tool result carries the
             // findings. A run over a provider with hundreds of members produces
             // megabytes of exchange, which is evidence on disk and noise here.
+            let reportNote = '';
             if (probeArgs.reportPath) {
-              // Resolved and reported like the discovery report: the caller is an
-              // assistant that cannot know this process's working directory, so a
-              // relative path has to mean something stable.
-              const probeTarget = resolveReportPath(probeArgs.reportPath, options.reportBaseDir);
+              // Said in the result, not only on stderr: the caller chose the path and
+              // cannot see this process's log.
               try {
-                writeFileSync(probeTarget, formatProbeReport(probeRun), 'utf8');
-                console.error(`[probe] wrote ${probeTarget}`);
+                const written = writeProbeReport(
+                  probeArgs.reportPath, formatProbeReport(probeRun), options.reportBaseDir ?? process.cwd());
+                reportNote = `\n\nFull report: ${written}`;
+                console.error(`[probe] wrote ${written}`);
               } catch (err) {
-                console.error(`[probe] could not write ${probeTarget}:`, err instanceof Error ? err.message : err);
+                reportNote = `\n\nThe full report was not written: ${describeError(err)}`;
+                console.error(`[probe] could not write ${probeArgs.reportPath}: ${describeError(err)}`);
               }
             }
-            result = formatProbeReport(probeRun, { transcripts: false });
+            result = formatProbeReport(probeRun, { transcripts: false }) + reportNote;
             break;
           }
           case 'check_turtle_support': {
@@ -1082,7 +1094,11 @@ export async function startServer(
 
             let check = '';
             if (uri) {
-              const { ok, detail } = await configurationReachable(client, uri);
+              // Asked by whichever configured server it belongs to; no other host is contacted.
+              const owner = [runtime, ...runtimes].find((r) => r.spec.client.isTrustedOrigin(uri));
+              const { ok, detail } = owner
+                ? await configurationReachable(owner.spec.client, uri)
+                : { ok: false, detail: 'not checked: it is on a host no server is configured for' };
               check = ok
                 ? `\nReachable (${detail}).`
                 : `\n⚠ **Not reachable (${detail}).** Applied anyway — set it before the ` +
@@ -1113,7 +1129,7 @@ export async function startServer(
     } catch (err: any) {
       const message = err?.response?.data
         ? `HTTP ${err.response.status}: ${JSON.stringify(err.response.data)}`
-        : err?.message ?? String(err);
+        : describeError(err);
       return {
         content: [{ type: 'text' as const, text: `Error: ${message}` }],
         isError: true,

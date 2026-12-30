@@ -29,6 +29,11 @@ declare module 'oslc-client' {
      * rejected the credential this provider last returned.
      */
     getAuthorization?: (ctx: { url: string; forceRefresh: boolean }) => Promise<string | null>;
+    /**
+     * Servers that may receive credentials, as URLs or `https://*.example.com`.
+     * Without it no server receives any.
+     */
+    trustedOrigins?: string[];
   }
 
   /**
@@ -46,6 +51,7 @@ declare module 'oslc-client' {
     client: {
       /** Axios defaults — `headers.common` carries `Configuration-Context`. */
       defaults: { headers: { common: Record<string, string> } };
+      interceptors: { request: { use(onRequest: (config: any) => any): number } };
       get(url: string, config?: any): Promise<any>;
       post(url: string, data?: any, config?: any): Promise<any>;
       put(url: string, data?: any, config?: any): Promise<any>;
@@ -65,6 +71,9 @@ declare module 'oslc-client' {
      * must also update `client.defaults.headers.common`.
      */
     configuration_context: string | null;
+
+    /** May this server receive this client's credentials? */
+    isTrustedOrigin(url: string): boolean;
 
     getResource(
       url: string,

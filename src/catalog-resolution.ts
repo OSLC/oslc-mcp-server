@@ -1,3 +1,4 @@
+import { describeError } from './trusted-origins.js';
 import rdflib from 'rdflib';
 import type { OSLCClient } from 'oslc-client';
 import { ACCEPT_RDF } from './discovery.js';
@@ -141,7 +142,7 @@ export async function resolveCatalogUrl(
   try {
     resource = await client.getResource(rootservices, '2.0', ACCEPT_RDF);
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
+    const reason = describeError(err);
     throw new Error(
       `Cannot read ${rootservices} (${reason}). It is the unauthenticated entry point for OSLC ` +
       `discovery, so it must be reachable — or set catalogUrl for this server explicitly.`
