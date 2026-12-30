@@ -148,7 +148,7 @@ Because the cache is keyed by identity rather than by server, **one sign-in cove
 
 `clientIdEnv` / `clientSecretEnv` are preferred over the literal `clientId` / `clientSecret` for the same reason as `usernameEnv` / `passwordEnv`, with the same precedence: an environment reference wins over a literal. A named-but-unset variable is an error rather than a silent fall back to the literal — naming the variable says where the value comes from, and quietly reading a different source is how a stale credential survives a rotation. Errors name the server and the variable, never a value.
 
-This needs `oslc-client >= 4.2.0`, which added the credential-provider seam.
+This needs `oslc-client >= 5.0.0`, which sends credentials only to trusted hosts.
 
 **Scoping discovery.** `serviceProviders` restricts startup to the listed providers and **the catalog is never fetched**. This matters because on an ELM application **one service provider is one project area**, and a production server may have thousands — an unscoped startup would crawl every one. Omit the list and the catalog is walked as before.
 
