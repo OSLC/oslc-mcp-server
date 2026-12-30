@@ -680,7 +680,7 @@ export async function startServer(
   options: StartOptions = {}
 ): Promise<void> {
   const server = new Server(
-    { name: 'oslc-mcp-server', version: '2.0.0' },
+    { name: 'oslc-mcp-server', version: '2.1.0' },
     { capabilities: { tools: { listChanged: true }, resources: { listChanged: true } } }
   );
 
